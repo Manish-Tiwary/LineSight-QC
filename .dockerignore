@@ -1,0 +1,13 @@
+*
+!Dockerfile
+!requirements.txt
+!station/
+!station/*.py
+!web/
+!web/*.html
+!web/*.css
+!web/*.js
+!tools/
+tools/*
+!tools/build_demo_model.py
+**/__pycache__/
