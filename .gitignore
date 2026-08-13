@@ -1,0 +1,10 @@
+/plan.md
+/phase-1-map.md
+/project.md
+/.venv/
+/.env
+/__pycache__/
+/data/
+/models/
+*.onnx
+*.onnx.data
