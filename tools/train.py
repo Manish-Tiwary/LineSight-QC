@@ -1,5 +1,6 @@
-﻿"""Train a segmenter or a patch-distance anomaly model and export its score map."""
+"""Train a segmenter or a patch-distance anomaly model and export its score map."""
 import argparse
+import inspect
 from pathlib import Path
 
 import cv2
@@ -7,6 +8,8 @@ import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
+
+from tools.dataset_manifest import load_manifest
 
 
 def paths(folder):
@@ -62,10 +65,18 @@ def train():
     parser.add_argument("images")
     parser.add_argument("output")
     parser.add_argument("--masks", help="Mirrored image tree with PNG masks, including empty normal masks")
+    parser.add_argument("--manifest", type=Path, help="Train only on the manifest train split")
     parser.add_argument("--epochs", type=int, default=12)
     args = parser.parse_args()
     torch.manual_seed(17)
     files = paths(args.images)
+    if args.manifest:
+        manifest, _ = load_manifest(args.manifest)
+        training = [sample for sample in manifest["samples"] if sample["split"] == "train"]
+        if args.mode == "patch" and any(sample["defect"] != "good" for sample in training):
+            parser.error("Patch training requires only normal train images")
+        files = [args.manifest.resolve().parent / sample["image"] for sample in training]
+        args.images = Path(args.images).resolve()
     if not files:
         parser.error("Image directory is empty")
     if args.mode == "patch":
@@ -91,8 +102,9 @@ def train():
                 loss.backward()
                 opt.step()
             print(f"Epoch {epoch + 1}/{args.epochs}", flush=True)
+    export_options = {"dynamo": False} if "dynamo" in inspect.signature(torch.onnx.export).parameters else {}
     torch.onnx.export(model.eval(), torch.zeros(1, 1, 160, 256), args.output,
-                      input_names=["image"], output_names=["map"], opset_version=17, dynamo=False)
+                      input_names=["image"], output_names=["map"], opset_version=17, **export_options)
 
 
 if __name__ == "__main__":
