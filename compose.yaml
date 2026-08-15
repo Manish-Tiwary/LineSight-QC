@@ -1,0 +1,28 @@
+services:
+  station:
+    build: .
+    ports:
+      - "127.0.0.1:${LINESIGHT_PORT:-8000}:8000"
+    environment:
+      MODEL_PATH: ${MODEL_PATH:-/station/demo/panel-reference.onnx}
+      MODEL_NAME: ${MODEL_NAME:-}
+      MODEL_THRESHOLD: ${MODEL_THRESHOLD:-}
+      LINESIGHT_MODEL_DIR: /models
+      LINESIGHT_AUTH: ${LINESIGHT_AUTH:-0}
+      LINESIGHT_DATA_DIR: ${LINESIGHT_DATA_DIR:-/station-data}
+    volumes:
+      - station-data:/station-data
+      - type: bind
+        source: ./models
+        target: /models
+        read_only: true
+        bind:
+          create_host_path: true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  station-data:
