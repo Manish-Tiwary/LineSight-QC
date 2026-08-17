@@ -1,0 +1,16 @@
+{
+  "source": "simulated",
+  "conditions": "Chrome simulated camera, panel demo checkpoint, and a deliberately mismatched manual QC log. Software verification only.",
+  "minimum_good_parts": 1,
+  "minimum_defective_parts": 1,
+  "limits": {
+    "missed_capture_rate": 0,
+    "unreconciled_capture_rate": 0,
+    "false_reject_rate": 0,
+    "defects_without_rejection_rate": 0
+  },
+  "timing": {
+    "minimum_coverage": 1,
+    "max_p95_ms": 1000
+  }
+}
