@@ -1,0 +1,14 @@
+services:
+  station:
+    environment:
+      MODEL_PATH: /screw-demo/model.onnx
+      MODEL_NAME: Screw replay benchmark
+      MODEL_THRESHOLD: ${SCREW_DEMO_THRESHOLD:?Set SCREW_DEMO_THRESHOLD using the prepared demo.env}
+      LINESIGHT_SCREW_DEMO_DIR: /screw-demo
+    volumes:
+      - type: bind
+        source: ./data/screw-demo
+        target: /screw-demo
+        read_only: true
+        bind:
+          create_host_path: false
