@@ -1,0 +1,13 @@
+{
+  "source": "simulated",
+  "conditions": "Camera-free screw demo using held-out MVTec AD screw photographs translated across a simulated belt.",
+  "minimum_good_parts": 1,
+  "minimum_defective_parts": 2,
+  "limits": {
+    "missed_capture_rate": 0,
+    "duplicate_capture_rate": 0,
+    "unexpected_capture_rate": 0,
+    "false_reject_rate": 0,
+    "defects_without_rejection_rate": 0
+  }
+}
