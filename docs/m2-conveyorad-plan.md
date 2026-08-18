@@ -47,3 +47,34 @@ Train the screw defect models on M2 images and validate the capture workflow on 
 2. Expand the ConveyorAD replay set in parallel with model training. Existing replay and report tools can run this track independently.
 3. Integrate the selected classifier artifacts into the station and exercise them with sample images and a camera-free workflow.
 4. Collect and evaluate the on-station screw pilot. Use the result to decide whether more training, camera changes, or a revised capture workflow is needed.
+
+## Dataset preparation and capture benchmark commands
+
+Download `BODY.rar` and `HEAD.rar` from Mendeley into `data/m2-screw/`. Verify the archives against the publisher's SHA-256 values and extract them so the dataset root contains `Body` and `Head`. Folder matching is case-insensitive.
+
+| Archive | SHA-256 |
+|---|---|
+| `BODY.rar` | `e660e1865310715451687db9657af26fd00da1f2fa69f91b10f5de80e17c4022` |
+| `HEAD.rar` | `66c9cb4c5f4d19ebe59e634eb716ce85bac6c01a782866e8cb1e3d6469da3416` |
+
+```sh
+python -m tools.prepare_m2 data/m2-screw --validation-fraction 0.2 --seed 42
+```
+
+The importer writes `manifest.json` in the dataset root. It validates the eight published class counts, decodes images, inventories dimensions and hashes, and checks for duplicates across the official splits. Supply `--part-ids` with a JSON mapping from every relative image path to a verified physical screw ID when that information is available.
+
+The ConveyorAD subset uses camera 0 for the existing nominal development clip and three holdout passages. The holdout contains nominal connector 1, closed-shutter connector 4, and increased-speed connector 8. The dataset identifies connectors 7 and 8 as the same physical object, so they share a physical ID in the manifest. Camera 1 and camera 2 are outside the selected subset. The adapter records any selected view that fails the clear-bookend or full-visibility checks as an exclusion.
+
+```sh
+python -m pip install imageio-ffmpeg
+python -m tools.prepare_conveyorad_subset data/conveyorad data/conveyorad/m2-capture-subset --download
+node tools/benchmark_conveyorad.cjs data/conveyorad/m2-capture-subset data/conveyorad/m2-tracker-report.json
+```
+
+Pass the FFmpeg executable as the third argument to the Node command if it is outside `PATH`. The report records capture counts, exclusions, and capture times relative to the mask-derived windows. It runs the station tracker with FFmpeg-decoded frames at 10 samples per second. To verify browser decoding and saved inspections, replay the generated clips in the station with the same zone and export the comparison. Repeat the same clip in the same batch to verify that its saved inspection count stays stable.
+
+### Initial run
+
+All four selected camera views produced replay packages. With the existing tracker and zone, the offline benchmark found one usable capture in both the nominal development clip and the nominal holdout. The closed-shutter and increased-speed holdouts each produced a passage without a usable frame. There were zero duplicate or unexpected captures across the four views. The report is saved locally at `data/conveyorad/m2-tracker-report.json`. Keep these results as the first holdout result. Use separate development clips to investigate the two failures and reserve fresh passages for any subsequent holdout.
+
+The M2 official archive downloads returned HTTP 403. The importer was checked against a generated fixture, including deterministic validation and rejection of duplicate files spanning official splits. Verification of the 5,536 official images and classifier training are pending access to the archives.
