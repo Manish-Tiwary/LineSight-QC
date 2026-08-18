@@ -78,3 +78,25 @@ Pass the FFmpeg executable as the third argument to the Node command if it is ou
 All four selected camera views produced replay packages. With the existing tracker and zone, the offline benchmark found one usable capture in both the nominal development clip and the nominal holdout. The closed-shutter and increased-speed holdouts each produced a passage without a usable frame. There were zero duplicate or unexpected captures across the four views. The report is saved locally at `data/conveyorad/m2-tracker-report.json`. Keep these results as the first holdout result. Use separate development clips to investigate the two failures and reserve fresh passages for any subsequent holdout.
 
 The M2 official archive downloads returned HTTP 403. The importer was checked against a generated fixture, including deterministic validation and rejection of duplicate files spanning official splits. Verification of the 5,536 official images and classifier training are pending access to the archives.
+
+### Train the head and thread classifiers
+
+Install `onnx` alongside the normal Python requirements. Use the same manifest for both candidates and a new output directory for each run.
+
+```sh
+python -m tools.train_m2 data/m2-screw/manifest.json models/m2-v1 --backbone models/squeezenet1.1-7.onnx
+```
+
+Both candidates fit a class-balanced ridge classifier per view. The baseline uses pooled grayscale intensity. The pretrained candidate uses pooled features from the second SqueezeNet Fire module. Omit `--backbone` for a baseline-only run. Each ONNX artifact takes one `1 × 1 × 160 × 256` grayscale tensor scaled to `[0, 1]` and returns one scalar score. The classifier rejects at or above its saved threshold.
+
+The command writes `validation.json` with the validation tradeoff and candidate selection for each view before evaluating either selected model on test images. Use `--validation-only` during development. The full `report.json` adds per-view test confusion counts, representative errors, CPU inference latency, and the largest ONNX score difference. The run checks score agreement and threshold decisions against the reference calculation. Both candidates passed a generated-image check, including verification that validation-only mode leaves test images unopened. Official M2 performance remains pending archive access.
+
+### Verify capture and deduplication in the browser
+
+Install `playwright-core` and use a disposable local station with an ONNX model loaded and a fresh `LINESIGHT_DATA_DIR`. The verifier uses Edge by default. Set `LINESIGHT_BROWSER_CHANNEL` to another installed Playwright Chromium channel if needed.
+
+```sh
+node tools/check_conveyorad_browser.cjs http://127.0.0.1:8767 data/conveyorad/m2-capture-subset data/conveyorad/m2-browser-report.json
+```
+
+The verifier creates a batch per replay package and saves the browser's expected-versus-actual comparisons with the station inspection IDs. The two development runs saved the same single inspection in the same batch. On the holdout, the browser saved one nominal inspection and recorded one passage without a usable frame in each of the closed-shutter and increased-speed clips. No duplicate or unexpected captures occurred. These results evaluate connector capture. The deployed screw anomaly model used for this browser check does not supply M2 classifier evidence.
