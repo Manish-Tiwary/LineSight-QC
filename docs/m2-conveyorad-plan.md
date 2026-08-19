@@ -100,3 +100,26 @@ node tools/check_conveyorad_browser.cjs http://127.0.0.1:8767 data/conveyorad/m2
 ```
 
 The verifier creates a batch per replay package and saves the browser's expected-versus-actual comparisons with the station inspection IDs. The two development runs saved the same single inspection in the same batch. On the holdout, the browser saved one nominal inspection and recorded one passage without a usable frame in each of the closed-shutter and increased-speed clips. No duplicate or unexpected captures occurred. These results evaluate connector capture. The deployed screw anomaly model used for this browser check does not supply M2 classifier evidence.
+
+### Diagnose edge rejections and verify a wider camera-0 zone
+
+The development subset reuses the initial nominal clip and adds separate normal passages recorded with the closed shutter and increased belt speed. The diagnostic report compares the station's 10 Hz replay with the 15 fps source rate. It records the ground-truth fully visible frame IDs and the tracker's component size, edge contact, ambiguity, and sharpness for each sampled frame.
+
+```sh
+python -m tools.prepare_conveyorad_subset data/conveyorad data/conveyorad/m2-development-diagnostics --development --download
+node tools/benchmark_conveyorad.cjs data/conveyorad/m2-development-diagnostics data/conveyorad/m2-development-report.json --diagnostics
+python -m tools.prepare_conveyorad_subset data/conveyorad data/conveyorad/m2-development-wide --development --zone 84 29 92 102
+node tools/benchmark_conveyorad.cjs data/conveyorad/m2-development-wide data/conveyorad/m2-development-wide-report.json --diagnostics
+```
+
+With the original zone, the reduced-lighting and increased-speed passages were detected, but the foreground component touched a zone edge even on frames where the annotation mask fit fully inside. Both cases reproduced at 10 Hz and 15 fps. The wider zone `(84, 29, 92, 102)` produced one usable capture per development clip at both rates. The nominal clip also captured once in both zones. The station tracker and its 10 Hz replay behavior are unchanged.
+
+Freeze the wider zone before running the follow-up subset. It uses nominal connector 5 and closed-shutter connector 2, which are separate from the initial holdout connectors. ConveyorAD's labeled fast defective passages all use connector 8, already in the initial holdout. The normal fast passage is development data, so the follow-up has no independently held-out fast result.
+
+```sh
+python -m tools.prepare_conveyorad_subset data/conveyorad data/conveyorad/m2-followup --followup --download --zone 84 29 92 102
+node tools/benchmark_conveyorad.cjs data/conveyorad/m2-followup data/conveyorad/m2-followup-tracker-report.json
+node tools/check_conveyorad_browser.cjs http://127.0.0.1:8767 data/conveyorad/m2-followup data/conveyorad/m2-followup-browser-report.json
+```
+
+The wider zone saved one inspection per development clip in Edge. Each same-batch repeat returned its original inspection ID. On the fresh holdout, Edge and the offline tracker captured both passages, with captures at 1.5 s for nominal and 1.4 s for closed shutter. Both runs had zero missed, duplicate, or unexpected captures. The original offline benchmark also reproduced byte-for-byte when run with the original zone. Keep the original and wider-zone results as separate benchmark runs.
