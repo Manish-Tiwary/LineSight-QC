@@ -44,8 +44,9 @@ function createPassageTracker(background, width, region) {
  }
 
  return {
-  sample(pixels, time) {
+  sample(pixels, time, observe) {
    const {size, edge, sharpness, ambiguous} = component(pixels);
+   observe?.({time, size, minimum, edge: !!edge, sharpness: sharpness ?? 0, ambiguous});
    if (size < minimum) {
     if (!passage || ++clearFrames < 2) return null;
     const completed = passage;
