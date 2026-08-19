@@ -188,10 +188,12 @@ def compare_manual_qc(batch_id: int, request: Request, log: UploadFile = File(..
 
     batch, inspections = report_data(request, batch_id)
     identified, results = {}, []
+    non_camera_captures = 0
     counts = dict(manual=len(entries), matched=0, agreement=0, false_reject=0, missed_defect=0,
                   no_capture=0, defective_no_capture=0, no_manual_verdict=0, unidentified_capture=0)
     for row in inspections:
         if row["source"] != "camera":
+            non_camera_captures += 1
             continue
         item = inspection_view(row)
         part = item.get("physical_part_id")
@@ -221,4 +223,5 @@ def compare_manual_qc(batch_id: int, request: Request, log: UploadFile = File(..
     counts["no_manual_verdict"] = len(identified)
     results.extend({**item, "status": "no_manual_verdict"} for item in identified.values())
     return {"batch_id": batch_id, "batch_number": batch["number"], "batch_finished": batch["finished"], "recipe": batch["recipe"],
+            "non_camera_captures": non_camera_captures,
             "log_sha256": sha256(data).hexdigest(), "counts": counts, "rows": results}

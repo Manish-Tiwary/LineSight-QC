@@ -10,6 +10,8 @@ from tools.pilot_report import check_protocol, check_targets, overall_result, p9
 
 RATE_TARGETS = ("missed_capture_rate", "unreconciled_capture_rate", "false_reject_rate", "defects_without_rejection_rate")
 DECISIONS = {"accept", "reject"}
+RECIPE_FIELDS = {"product", "model_version", "model_name", "threshold", "result_type", "view", "version",
+                 "minimum_area", "region"}
 
 
 def camera_scorecard(protocol, comparisons):
@@ -22,6 +24,19 @@ def camera_scorecard(protocol, comparisons):
     if not comparisons or not comparisons[0].get("recipe", {}).get("model_version"):
         raise ValueError("Provide manual QC comparisons with a model version and recipe snapshot.")
     recipe = comparisons[0]["recipe"]
+    locked = "frozen_recipe" in protocol
+    if locked:
+        frozen = protocol["frozen_recipe"]
+        if not isinstance(frozen, dict) or not RECIPE_FIELDS <= frozen.keys():
+            raise ValueError("Copy the complete frozen recipe snapshot from the station batch.")
+        if (type(frozen["threshold"]) not in (int, float) or not math.isfinite(frozen["threshold"])
+                or type(frozen["version"]) is not int or frozen["version"] < 1):
+            raise ValueError("The frozen recipe needs a finite threshold and a positive version.")
+        if (protocol["source"] != "recorded" or frozen["result_type"] != "classification"
+                or frozen["view"] not in ("head", "thread")):
+            raise ValueError("A frozen screw pilot requires recorded camera data and a head or thread classifier recipe.")
+        if recipe != frozen:
+            raise ValueError("The batch recipe does not match the protocol's frozen recipe snapshot.")
     seen_batches, seen_logs, seen_parts, seen_inspections = set(), set(), set(), set()
     counts = dict(good=0, defective=0, matched=0, agreement=0, captured_good=0, camera_captures=0, no_capture=0,
                   defective_no_capture=0, false_reject=0, missed_defect=0, no_manual_verdict=0,
@@ -32,6 +47,8 @@ def camera_scorecard(protocol, comparisons):
     for comparison in comparisons:
         if comparison["recipe"] != recipe:
             raise ValueError("Combine only batches using the same recipe snapshot.")
+        if locked and (type(comparison.get("non_camera_captures")) is not int or comparison["non_camera_captures"] != 0):
+            raise ValueError("Export a current manual QC comparison from a camera-only batch.")
         batch_id, checksum = comparison["batch_id"], comparison["log_sha256"]
         if type(batch_id) is not int or batch_id <= 0 or batch_id in seen_batches:
             raise ValueError("Provide one comparison per batch from the same station.")

@@ -40,3 +40,21 @@ class CameraPilotReportTests(unittest.TestCase):
         self.assertEqual(result["counts"]["missed_defect"], 0)
         self.assertEqual(result["metrics"]["unreconciled_capture_rate"]["rate"], 1)
         self.assertEqual(result["defects"]["scratch"]["uncaptured"], 1)
+
+    def test_frozen_screw_pilot_requires_predeclared_recipe_and_camera_only_batch(self):
+        recipe = {"product": "M2", "model_version": "fixture", "model_name": "Head fixture",
+                  "threshold": -.25, "result_type": "classification", "view": "head", "version": 2,
+                  "minimum_area": 8, "region": {"x": 0, "y": 0, "width": 256, "height": 160}}
+        protocol = {**self.protocol, "source": "recorded", "frozen_recipe": recipe}
+        rows = [dict(physical_part_id=part, inspection_id=part * 32, manual_decision=decision,
+                     automated_decision=decision, status="agreement", snapshot_to_result_ms=20)
+                for part, decision in (("a", "accept"), ("b", "reject"))]
+        batch = {**self.batch(1, rows), "recipe": {**recipe}, "non_camera_captures": 0}
+        self.assertEqual(camera_scorecard(protocol, [batch])["result"], "pass")
+        with self.assertRaisesRegex(ValueError, "frozen recipe snapshot"):
+            camera_scorecard(protocol, [{**batch, "recipe": {**recipe, "threshold": 0}}])
+        with self.assertRaisesRegex(ValueError, "camera-only batch"):
+            camera_scorecard(protocol, [{**batch, "non_camera_captures": 1}])
+        del batch["non_camera_captures"]
+        with self.assertRaisesRegex(ValueError, "camera-only batch"):
+            camera_scorecard(protocol, [batch])

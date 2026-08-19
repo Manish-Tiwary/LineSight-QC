@@ -154,6 +154,7 @@ class DemoReleaseTests(unittest.TestCase):
                     qc_log = b"physical_part_id,manual_decision,defect\nSCREW-001,reject,Scratch\nSCREW-002,reject,Thread damage\n"
                     qc = client.post(qc_url, files={"log": ("manual.csv", qc_log)})
                     self.assertEqual(qc.status_code, 200)
+                    self.assertEqual(qc.json()["non_camera_captures"], 1)
                     self.assertEqual(qc.json()["counts"], {
                         "manual": 2, "matched": 1, "agreement": 0, "false_reject": 0, "missed_defect": 1,
                         "no_capture": 1, "defective_no_capture": 1, "no_manual_verdict": 0, "unidentified_capture": 0,
