@@ -38,12 +38,13 @@ def prepare(view, output, zone):
     if len(indices) < 3 or any(b != a + 1 for a, b in zip(indices, indices[1:])):
         raise ValueError("Provide a complete camera view with consecutive recorded frame numbers.")
     present = []
-    centered = False
+    centered = []
     for i, frame in enumerate(frames):
         mask = region_mask(frame.with_name(frame.stem + "_bg.png"), zone)
         if mask.any():
             present.append(i)
-            centered |= not mask[[0, -1], :].any() and not mask[:, [0, -1]].any()
+            if not mask[[0, -1], :].any() and not mask[:, [0, -1]].any():
+                centered.append(indices[i])
     if not present or present[0] == 0 or present[-1] == len(frames) - 1:
         raise ValueError("Choose a zone with the object visible during the passage and clear at both ends.")
     if not centered:
@@ -61,6 +62,7 @@ def prepare(view, output, zone):
     provenance = {"dataset": "ConveyorAD", "source": SOURCE, "license": "CC BY 4.0",
                   "view": view.as_posix(), "sourceFrames": indices, "fps": FPS,
                   "repeatedBookendFramesPerSide": BOOKEND_FRAMES,
+                  "fullyVisibleSourceFrames": centered,
                   "zone": dict(x=x, y=y, width=width, height=height), "visibleDefectFrames": defect_frames}
 
     if output.exists():

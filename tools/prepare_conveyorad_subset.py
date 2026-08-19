@@ -17,6 +17,15 @@ SELECTION = (
     ("holdout", "4", "connector/NOK/closed_shutter/4/exp_20250812_154421/camera_0"),
     ("holdout", "7/8", "connector/NOK/inc_speed/8/exp_20250812_155511/camera_0"),
 )
+DEVELOPMENT = (
+    SELECTION[0],
+    ("development", None, "connector/OK/closed_shutter/exp_20250812_154203/camera_0"),
+    ("development", None, "connector/OK/inc_speed/exp_20250812_155644/camera_0"),
+)
+FOLLOWUP = (
+    ("holdout", "5", "connector/NOK/nominal/5/exp_20250812_153210/camera_0"),
+    ("holdout", "2", "connector/NOK/closed_shutter/2/exp_20250812_154632/camera_0"),
+)
 FRAME_FILE = re.compile(r"\d+(?:\.jpg|\.png|_bg\.png)")
 
 
@@ -35,10 +44,10 @@ def fetch(root, entry):
     temporary.replace(destination)
 
 
-def build(root, output, zone, download):
+def build(root, output, zone, download, selection=SELECTION):
     output.mkdir(parents=True)
     entries = []
-    for split, part_id, relative in SELECTION:
+    for split, part_id, relative in selection:
         view = root / relative
         condition = relative.split("/")[2]
         clip = output / f"{view.parent.name}-{view.name}"
@@ -72,7 +81,13 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path, help="New output directory for replay packages and manifest")
     parser.add_argument("--zone", nargs=4, type=int, default=(90, 35, 80, 90), metavar=("X", "Y", "W", "H"))
     parser.add_argument("--download", action="store_true", help="Fetch the selected views from the pinned revision")
+    subset = parser.add_mutually_exclusive_group()
+    subset.add_argument("--development", action="store_true", help="Use nominal, low-light, and fast development clips")
+    subset.add_argument("--followup", action="store_true", help="Use the fresh nominal and low-light holdout clips")
     args = parser.parse_args()
-    count = build(args.root, args.output, args.zone, args.download)
-    print(f"Prepared {count}/{len(SELECTION)} views. See {args.output / 'manifest.json'} for coverage.")
-    raise SystemExit(0 if count == len(SELECTION) else 1)
+    selection = DEVELOPMENT if args.development else SELECTION
+    if args.followup:
+        selection = FOLLOWUP
+    count = build(args.root, args.output, args.zone, args.download, selection)
+    print(f"Prepared {count}/{len(selection)} views. See {args.output / 'manifest.json'} for coverage.")
+    raise SystemExit(0 if count == len(selection) else 1)
