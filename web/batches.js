@@ -34,9 +34,14 @@
  function showModel() {
   const modelSelect = recipeForm.elements.model_version;
   const previousVersion = modelSelect.value;
+  const classification = model.result_type === 'classification';
   modelSelect.replaceChildren(model.ready ?
-   new Option(model.model_name + ' · ' + model.model_version, model.model_version) :
+   new Option([model.model_name, model.model_version, model.view].filter(Boolean).join(' · '), model.model_version) :
    new Option('No ONNX model available', ''));
+  recipeForm.elements.threshold.min = classification ? '' : '0';
+  recipeForm.elements.minimum_area.disabled = classification;
+  recipeForm.elements.minimum_area.closest('label').hidden = classification;
+  $('recipeRegionLabel').textContent = (classification ? 'Replay capture zone' : 'Inspection region') + ' in frame pixels (256 × 160)';
   if (model.model_version !== previousVersion || !recipeForm.elements.threshold.value) {
    recipeForm.elements.threshold.value = model.recommended_threshold ?? '';
   }
@@ -105,9 +110,13 @@
    Batch:result.number, Captured:result.created, Source:result.source, Decision:result.reject ? 'REJECT' : 'ACCEPT',
    'Defect type':result.defect, Detector:result.model_name, 'Model version':result.model_version,
    Threshold:result.threshold, Score:result.score.toPrecision(4), Latency:result.inference_ms.toFixed(2)+' ms',
-   Recipe:result.recipe.product+' v'+result.recipe.version, 'Minimum defect pixels':result.recipe.minimum_area,
-   Region:[result.recipe.region.x, result.recipe.region.y, result.recipe.region.width, result.recipe.region.height].join(', ')
+   Recipe:result.recipe.product+' v'+result.recipe.version,
+   [result.view ? 'Replay capture zone' : 'Region']:[result.recipe.region.x, result.recipe.region.y, result.recipe.region.width, result.recipe.region.height].join(', ')
   };
+  if (result.view) {
+   delete values['Defect type'];
+   values['Screw view'] = result.view;
+  } else values['Minimum defect pixels'] = result.recipe.minimum_area;
   if (result.video_time !== undefined) values['Video timestamp'] = result.video_time.toFixed(2) + ' s';
   if (result.physical_part_id) values['Physical part ID'] = result.physical_part_id;
   if (result.snapshot_to_result_ms != null) values['Camera snapshot to result'] = result.snapshot_to_result_ms.toFixed(2) + ' ms';
@@ -121,7 +130,9 @@
   const base = '/api/inspections/' + result.id + '/';
   const images = document.createElement('div');
   images.className = 'inspection-images';
-  for (const [kind, caption] of [['frame','Inspected image'], ['mask','Decision mask']]) {
+  const artifacts = [['frame','Inspected image']];
+  if (!result.view) artifacts.push(['mask','Decision mask']);
+  for (const [kind, caption] of artifacts) {
    const figure = document.createElement('figure');
    const image = document.createElement('img');
    image.src = base + kind;
@@ -137,10 +148,10 @@
   const controls = document.createElement('div');
   controls.className = 'review-tools';
   controls.innerHTML = '<label>Zoom <input type="range" min="1" max="4" step=".25" value="1"></label>' +
-   '<label><input type="checkbox" checked> Show mask</label>';
+   (result.view ? '' : '<label><input type="checkbox" checked> Show mask</label>');
   const [zoom, toggle] = controls.querySelectorAll('input');
   zoom.oninput = () => images.style.setProperty('--review-zoom', zoom.value);
-  toggle.onchange = () => { images.lastElementChild.hidden = !toggle.checked; };
+  if (toggle) toggle.onchange = () => { images.lastElementChild.hidden = !toggle.checked; };
   container.append(back, title);
   if (back.hash === '#review') {
    const sequence = [...$('queueRows').querySelectorAll('a')];
@@ -479,7 +490,8 @@
   const fields = Object.fromEntries(new FormData(recipeForm));
   return {
    product:fields.product, model_version:fields.model_version, threshold:+fields.threshold,
-   minimum_area:+fields.minimum_area, region:{x:+fields.x,y:+fields.y,width:+fields.width,height:+fields.height}
+   result_type:model.result_type ?? 'map', view:model.view ?? null,
+   minimum_area:+(fields.minimum_area ?? 8), region:{x:+fields.x,y:+fields.y,width:+fields.width,height:+fields.height}
   };
  }
  recipeForm.addEventListener('input', () => {
@@ -508,6 +520,7 @@
    (unavailable ? ` ${unavailable} saved frames could not be read.` : '') +
    (truncated ? ' Preview covers the 50 most recent captures.' : '');
   const body = $('previewRows');
+  $('previewMeasurement').textContent = model.result_type === 'classification' ? 'Draft score' : 'Draft defect pixels';
   body.replaceChildren();
   for (const item of changes) {
    const row = body.insertRow();
@@ -517,7 +530,7 @@
    row.insertCell().append(link);
    const review = [dispositionNames[item.review_disposition], item.review_defect].filter(Boolean).join(' · ');
    for (const value of [item.original_reject ? 'Reject' : 'Accept', item.candidate_reject ? 'Reject' : 'Accept',
-    item.pixels, review || 'Unreviewed']) row.insertCell().textContent = value;
+    item.score?.toPrecision(4) ?? item.pixels, review || 'Unreviewed']) row.insertCell().textContent = value;
   }
   $('recipePreview').hidden = false;
  }, recipeMessage);

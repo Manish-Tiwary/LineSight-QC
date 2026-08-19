@@ -82,7 +82,7 @@
    <label>Deployed model<select name="model_version" required></select></label>
    <label>Threshold<input name="threshold" type="number" step="any" min="0" required></label>
    <label>Minimum defect pixels<input name="minimum_area" type="number" min="1" max="40960" value="8" required></label>
-   <fieldset class="region-fields"><legend>Inspection region in frame pixels (256 × 160)</legend>
+   <fieldset class="region-fields"><legend id="recipeRegionLabel">Inspection region in frame pixels (256 × 160)</legend>
     <label>X<input name="x" type="number" value="0" min="0" max="255" required></label>
     <label>Y<input name="y" type="number" value="0" min="0" max="159" required></label>
     <label>Width<input name="width" type="number" value="256" min="1" max="256" required></label>
@@ -96,7 +96,7 @@
  <div class="result" id="recipePreview" hidden>
   <h3>Changed decisions</h3>
   <p id="previewSummary" role="status"></p>
-  <div class="scroll"><table><thead><tr><th>Inspection</th><th>Saved decision</th><th>Draft decision</th><th>Draft defect pixels</th><th>Human review</th></tr></thead><tbody id="previewRows"></tbody></table></div>
+  <div class="scroll"><table><thead><tr><th>Inspection</th><th>Saved decision</th><th>Draft decision</th><th id="previewMeasurement">Draft defect pixels</th><th>Human review</th></tr></thead><tbody id="previewRows"></tbody></table></div>
  </div>
 </section>
 <section class="card batch-panel" data-view="batches">
@@ -190,7 +190,7 @@
    <dt>Previous model</dt><dd id="previousDeployment">—</dd><dt>Open batches</dt><dd id="deploymentOpenBatches">—</dd></dl>
   <form id="deployForm">
    <label>Local ONNX checkpoint<select name="checkpoint" required></select></label>
-   <label>Recommended threshold (optional)<input name="threshold" type="number" step="any" min="0"></label>
+   <label>Recommended threshold (optional)<input name="threshold" type="number" step="any"></label>
    <div class="controls"><button type="submit" disabled>Deploy model</button><button id="rollbackModel" type="button" disabled>Roll back</button></div>
   </form>
   <p id="deploymentStatus" role="status"></p>

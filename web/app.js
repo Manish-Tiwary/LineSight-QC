@@ -54,7 +54,7 @@ function render() {
  if (!current) return;
  const {pixels, mask, heat} = current;
  const overlay = $('overlay').value;
- const opacity = overlay === 'Original' ? undefined :
+ const opacity = current.view || overlay === 'Original' ? undefined :
   overlay === 'Segmentation' ? i => mask[i] ? .85 : 0 : i => heat[i];
  $('frame').getContext('2d').putImageData(imageData(pixels, opacity), 0, 0);
 }
@@ -71,10 +71,14 @@ function commit(result, source) {
  $('decision').className = result.reject ? 'bad' : '';
  $('resultDetector').textContent = version ? detector + ' · ' + version : detector;
  $('applied').textContent = threshold;
- $('signature').textContent = label;
- $('area').textContent = (100 * result.count / V.N).toFixed(2) + '%';
+ $('signature').previousElementSibling.textContent = result.view ? 'Screw view' : 'Surface signature';
+ $('signature').textContent = result.view || label;
+ $('overlay').hidden = !!result.view;
+ $('area').hidden = $('area').previousElementSibling.hidden = !!result.view;
+ $('area').textContent = result.view ? '' : (100 * result.count / V.N).toFixed(2) + '%';
+ $('score').previousElementSibling.textContent = result.view ? 'Classification score' : 'Anomaly score';
  $('score').textContent = score.toPrecision(4);
- $('score').title = version ? 'Peak pixel score' : 'Eighth-highest pixel score';
+ $('score').title = result.view ? '' : version ? 'Peak pixel score' : 'Eighth-highest pixel score';
  $('latency').textContent = ms.toFixed(2) + ' ms';
  const rejects = records.filter(record => record.decision === 'REJECT').length;
  $('total').textContent = records.length;
@@ -93,9 +97,12 @@ function commit(result, source) {
 }
 function ready() {
  if (!canUseRole('operator')) return false;
- if (activeBatch) return model.ready && activeBatch.recipe.model_version === model.model_version;
- return $('method').value !== 'onnx' ||
-  (model.ready && Number.isFinite(+$('onnxThreshold').value) && +$('onnxThreshold').value > 0);
+ if (activeBatch) return model.ready && activeBatch.recipe.model_version === model.model_version &&
+  (activeBatch.recipe.result_type ?? 'map') === (model.result_type ?? 'map') &&
+  (activeBatch.recipe.view ?? null) === (model.view ?? null);
+ const threshold = $('onnxThreshold').value;
+ return $('method').value !== 'onnx' || (model.ready && threshold !== '' && Number.isFinite(+threshold) &&
+  (model.result_type === 'classification' || +threshold > 0));
 }
 function recordCaptureIssue(message) {
  $('diagnosticCaptureError').textContent = new Date().toLocaleTimeString() + ' · ' + message;
@@ -116,6 +123,7 @@ function controls() {
  $('browserSettings').hidden = onnx;
  $('onnxSettings').hidden = !onnx;
  $('onnxThreshold').disabled = !!activeBatch;
+ $('onnxThreshold').min = model.result_type === 'classification' ? '' : '0';
  $('method').disabled = !!activeBatch;
  $('capturePart').hidden = !(activeBatch && liveStream && mode === 'camera');
  $('capturePart').disabled = blocked;
@@ -170,12 +178,14 @@ async function inspectOnnx(input, threshold, signal) {
  const response = await fetch('/inspect?' + params, {method:'POST', body:form, signal, headers:{'X-LineSight-Intent':'1'}});
  const data = await response.json();
  if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Inspection request failed.');
- const [pixels, mask, heatmap] = await Promise.all([data.frame_png, data.mask_png, data.heatmap_png].map(
+ const images = data.result_type === 'classification' ? [data.frame_png] : [data.frame_png, data.mask_png, data.heatmap_png];
+ const [pixels, mask, heatmap] = await Promise.all(images.map(
   async encoded => decode(await (await fetch('data:image/png;base64,' + encoded)).blob())));
  return {pixels, mask, inspectionId:data.inspection_id, physicalPartId:data.physical_part_id,
-  heat: Float32Array.from(heatmap, n => n/255*.87),
+  heat: heatmap && Float32Array.from(heatmap, n => n/255*.87), view:data.view,
   reject:data.reject, count:data.pixels, score:data.score, threshold:data.threshold, ms:data.inference_ms,
-  detector:data.model_name, version:data.model_version, label:data.reject ? 'Unclassified anomaly' : 'Within tolerance'};
+  detector:data.model_name, version:data.model_version,
+  label:data.view ? data.view + ' classification' : data.reject ? 'Unclassified anomaly' : 'Within tolerance'};
 }
 async function submit(input) {
  if (pending || !ready()) return false;
