@@ -159,7 +159,8 @@ def train(manifest_path, output, backbone=None, validation_only=False):
                      helper.make_node("Add", ["linear", "bias"], ["score"])]
             model = make_model(nodes, [*graph.graph.initializer, numpy_helper.from_array(weights, "weights"),
                                       numpy_helper.from_array(bias, "bias")], "score", [1, 1])
-            helper.set_model_props(model, {"view": view, "threshold": repr(threshold), "candidate": name,
+            helper.set_model_props(model, {"result_type": "classification", "view": view,
+                                          "threshold": repr(threshold), "candidate": name,
                                           "version": report["model_version"]})
             file = f"{view}-{name}.onnx"
             onnx.save(model, output / file)

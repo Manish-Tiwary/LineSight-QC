@@ -18,6 +18,16 @@ router = APIRouter(prefix="/api", dependencies=[Depends(require_account)])
 ARTIFACTS = {"original": "original.image", "frame": "frame.png", "mask": "mask.png", "heatmap": "heatmap.png"}
 
 
+def artifact_kinds(result):
+    return ("original", "frame") if result.get("result_type") == "classification" else tuple(ARTIFACTS)
+
+
+def model_matches(recipe, model):
+    return (model["ready"] and recipe["model_version"] == model["model_version"] and
+            recipe.get("result_type", "map") == model.get("result_type", "map") and
+            recipe.get("view") == model.get("view"))
+
+
 SCHEMA_MIGRATIONS = (
     """
                 CREATE TABLE IF NOT EXISTS recipes (
@@ -99,7 +109,9 @@ class Recipe(BaseModel):
 
     product: str = Field(min_length=1, max_length=120, pattern=r"\S")
     model_version: str = Field(min_length=1, max_length=120)
-    threshold: float = Field(gt=0, allow_inf_nan=False)
+    threshold: float = Field(allow_inf_nan=False)
+    result_type: Literal["map", "classification"] = "map"
+    view: Literal["head", "thread"] | None = None
     minimum_area: int = Field(default=8, ge=1, le=40960)
     region: Region = Field(default_factory=Region)
 
@@ -132,7 +144,7 @@ class Store:
 
     def seed_demo_recipe(self, model, product="Rolled Metal Panel (Demo)"):
         settings = Recipe(product=product, model_version=model["model_version"],
-                          threshold=model["recommended_threshold"]).model_dump()
+                          threshold=model["recommended_threshold"]).model_dump(exclude={"result_type", "view"})
         settings["model_name"] = model["model_name"]
         payload = json.dumps(settings)
         with self.connect() as conn:
@@ -173,7 +185,7 @@ class Store:
         result = json.loads(row["metadata"])
         if result.get("physical_part_id") != physical_part_id:
             raise HTTPException(409, "This capture ID is already associated with different part information.")
-        for kind in ("frame", "mask", "heatmap"):
+        for kind in artifact_kinds(result)[1:]:
             result[kind + "_png"] = base64.b64encode(
                 (self.folder / row["id"] / ARTIFACTS[kind]).read_bytes()).decode("ascii")
         return result
@@ -198,7 +210,7 @@ class Store:
                 folder = self.folder / inspection_id
                 folder.mkdir()
                 (folder / ARTIFACTS["original"]).write_bytes(original)
-                for kind in ("frame", "mask", "heatmap"):
+                for kind in artifact_kinds(result)[1:]:
                     (folder / ARTIFACTS[kind]).write_bytes(base64.b64decode(result[kind + "_png"]))
                 result = {**result, "inspection_id": inspection_id, "batch_id": batch_id}
                 metadata = {key: value for key, value in result.items() if not key.endswith("_png")}
@@ -230,10 +242,12 @@ def validate_recipe(recipe: Recipe, model):
     region = recipe.region
     if region.x + region.width > 256 or region.y + region.height > 160:
         raise HTTPException(422, "Inspection region must fit inside the 256 × 160 frame.")
-    if recipe.minimum_area > region.width * region.height:
+    if recipe.result_type == "map" and recipe.threshold <= 0:
+        raise HTTPException(422, "Map thresholds must be positive.")
+    if recipe.result_type == "map" and recipe.minimum_area > region.width * region.height:
         raise HTTPException(422, "Minimum area exceeds the inspection region.")
-    if not model["ready"] or recipe.model_version != model["model_version"]:
-        raise HTTPException(409, "Select the currently deployed model.")
+    if not model_matches(recipe.model_dump(), model):
+        raise HTTPException(409, "Select the currently deployed model, result type, and view.")
 
 
 @router.post("/recipes", status_code=201)
@@ -272,7 +286,7 @@ def start_batch(data: BatchStart, request: Request):
             raise HTTPException(404, "Recipe not found.")
         snapshot = {**json.loads(row["settings"]), "version": row["version"]}
         model = state.model.health
-        if not model["ready"] or model["model_version"] != snapshot["model_version"]:
+        if not model_matches(snapshot, model):
             raise HTTPException(409, "Deploy this recipe's model version before starting the batch.")
         try:
             inserted = conn.execute("INSERT INTO batches (number, recipe_id, recipe, operator) VALUES (?,?,?,?)",

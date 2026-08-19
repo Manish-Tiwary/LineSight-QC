@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 from station.evaluation_api import PREVIEW
-from station.storage import ARTIFACTS, SCHEMA_MIGRATIONS
+from station.storage import ARTIFACTS, SCHEMA_MIGRATIONS, artifact_kinds
 
 DATABASE = "station.sqlite3"
 MANIFEST = "backup.json"
@@ -32,10 +32,10 @@ def inventory(path):
         if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise ValueError("Database contains broken references.")
         inspections = set()
-        for (inspection_id,) in db.execute("SELECT id FROM inspections"):
+        for inspection_id, metadata in db.execute("SELECT id, metadata FROM inspections"):
             if not HEX_ID.fullmatch(inspection_id):
                 raise ValueError("Database contains an invalid inspection ID.")
-            inspections.update(f"{inspection_id}/{artifact}" for artifact in ARTIFACTS.values())
+            inspections.update(f"{inspection_id}/{ARTIFACTS[kind]}" for kind in artifact_kinds(json.loads(metadata)))
         versions = set()
         for table, column in (("recipes", "settings"), ("batches", "recipe"), ("inspections", "metadata")):
             for (record,) in db.execute(f"SELECT {column} FROM {table}"):

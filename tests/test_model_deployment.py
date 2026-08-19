@@ -4,8 +4,11 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
+import cv2
 from fastapi.testclient import TestClient
+import numpy as np
 import onnx
 from onnx import TensorProto, helper
 
@@ -17,6 +20,67 @@ from station.storage import Store
 
 
 class ModelDeploymentTests(unittest.TestCase):
+    def test_classifier_snapshot_score_artifacts_and_rollback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            demo = root / "demo.onnx"
+            build(demo)
+            classifier = root / "head.onnx"
+            graph = helper.make_graph([
+                helper.make_node("ReduceMean", ["image"], ["mean"], axes=[2, 3], keepdims=0),
+                helper.make_node("Sub", ["mean", "offset"], ["score"]),
+            ], "Head", [helper.make_tensor_value_info("image", TensorProto.FLOAT, SHAPE)],
+                [helper.make_tensor_value_info("score", TensorProto.FLOAT, [1, 1])],
+                [helper.make_tensor("offset", TensorProto.FLOAT, [1], [0.5])])
+            model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)], ir_version=10)
+            helper.set_model_props(model, {"result_type": "classification", "view": "head", "threshold": "-0.25"})
+            onnx.save(model, classifier)
+            data = root / "station"
+            password = "Example classifier password"
+            put_account(Store(data), "admin", "admin", password)
+            intent = {"X-LineSight-Intent": "1"}
+            env = {"LINESIGHT_DATA_DIR": str(data), "LINESIGHT_MODEL_DIR": str(root),
+                   "MODEL_PATH": str(demo), "MODEL_THRESHOLD": ".1"}
+            image = cv2.imencode(".png", np.zeros((320, 512), np.uint8))[1].tobytes()
+            with patch.dict(os.environ, env):
+                with TestClient(app, headers=intent) as client:
+                    client.post("/api/session", json={"username": "admin", "password": password}).raise_for_status()
+                    self.assertEqual(client.get("/health").json()["result_type"], "map")
+                    deployment = client.post("/api/models/deploy", json={"checkpoint": classifier.name})
+                    self.assertEqual(deployment.status_code, 200, deployment.text)
+                    health = deployment.json()
+                    self.assertEqual(health["recommended_threshold"], -.25)
+                    payload = {"product": "M2", "model_version": health["model_version"], "threshold": -.25,
+                               "result_type": "classification", "view": "head"}
+                    self.assertEqual(client.post("/api/recipes", json={**payload, "view": "thread"}).status_code, 409)
+                    recipe = client.post("/api/recipes", json=payload).json()
+                    batch = client.post("/api/batches", json={"number": "M2-1", "operator": "Operator",
+                                                            "recipe_id": recipe["id"]}).json()
+                    query = f"/inspect?batch_id={batch['id']}&capture_id={uuid4()}&threshold=-0.75"
+                    first = client.post(query, files={"image": image}).json()
+                    self.assertEqual((first["score"], first["threshold"], first["reject"], first["view"]),
+                                     (-.5, -.25, False, "head"))
+                    self.assertNotIn("mask_png", first)
+                    self.assertNotIn("heatmap_png", first)
+                    self.assertEqual(client.post(query, files={"image": image}).json(), first)
+                    inspection = f"/api/inspections/{first['inspection_id']}"
+                    self.assertEqual(client.get(inspection + "/mask").status_code, 404)
+                    preview = client.post(f"/api/batches/{batch['id']}/recipe-preview",
+                                          json={**payload, "threshold": -.5}).json()
+                    self.assertTrue(preview["changes"][0]["candidate_reject"])
+                    self.assertEqual(client.post("/api/models/rollback").status_code, 409)
+                    client.post(f"/api/batches/{batch['id']}/finish").raise_for_status()
+                archive = root / "station.zip"
+                backup(data, archive)
+                restored = root / "restored"
+                restore(archive, restored)
+                with patch.dict(os.environ, {"LINESIGHT_DATA_DIR": str(restored)}), TestClient(app, headers=intent) as client:
+                    client.post("/api/session", json={"username": "admin", "password": password}).raise_for_status()
+                    self.assertEqual(client.get("/health").json()["result_type"], "classification")
+                    self.assertEqual(client.get(inspection).json()["recipe"]["view"], "head")
+                    self.assertEqual(client.get(inspection + "/frame").status_code, 200)
+                    self.assertEqual(client.post("/api/models/rollback").json()["result_type"], "map")
+
     def test_compatible_deployment_survives_restart_and_can_roll_back(self):
         intent = {"X-LineSight-Intent": "1"}
         password = "Example deployment password"

@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 from station.evaluation_api import router as evaluation_router
 from station.reviews import router as review_router
 from station.station_auth import audit, managed, require_account, require_role, router as auth_router
-from station.storage import ARTIFACTS, Recipe, create_store, router, validate_recipe
+from station.storage import ARTIFACTS, Recipe, create_store, model_matches, router, validate_recipe
 
 WIDTH, HEIGHT = 256, 160
 PREVIEW_LIMIT = 50
@@ -51,7 +51,7 @@ class RuntimeModel:
 
 class Deployment(BaseModel):
     checkpoint: str = Field(min_length=1, max_length=133)
-    threshold: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    threshold: float | None = Field(default=None, allow_inf_nan=False)
 
 
 def score_map(session, data):
@@ -61,6 +61,13 @@ def score_map(session, data):
     return scores[0, 0]
 
 
+def classification_score(session, data):
+    score = session.run(None, {session.get_inputs()[0].name: data})[0]
+    if score.shape != (1, 1) or not np.isfinite(score).all():
+        raise ValueError("Expected one finite classification score")
+    return float(score.item())
+
+
 def load_checkpoint(path, name=None, threshold=None, version=None, is_demo=False, checksum=None):
     contents = path.read_bytes()
     actual = hashlib.sha256(contents).hexdigest()
@@ -68,12 +75,32 @@ def load_checkpoint(path, name=None, threshold=None, version=None, is_demo=False
         raise ValueError("Checkpoint checksum changed")
     session = ort.InferenceSession(contents, providers=["CPUExecutionProvider"])
     if len(session.get_inputs()) != 1 or len(session.get_outputs()) != 1:
-        raise ValueError("Expected one input and one score-map output")
-    score_map(session, np.zeros(SHAPE, dtype=np.float32))
+        raise ValueError("Expected one input and one output")
+    metadata = session.get_modelmeta().custom_metadata_map
+    result_type = metadata.get("result_type", "map")
+    view = None
+    sample = np.zeros(SHAPE, dtype=np.float32)
+    if result_type == "classification":
+        view = metadata.get("view")
+        if (is_demo or view not in ("head", "thread") or session.get_inputs()[0].shape != list(SHAPE)
+                or session.get_outputs()[0].type != "tensor(float)"):
+            raise ValueError("Expected a fixed-size head or thread classifier")
+        if threshold is None:
+            threshold = float(metadata["threshold"])
+        classification_score(session, sample)
+    elif result_type == "map":
+        if threshold is not None and threshold <= 0:
+            raise ValueError("Map thresholds must be positive")
+        score_map(session, sample)
+    else:
+        raise ValueError("Unknown checkpoint result type")
+    if threshold is not None and not math.isfinite(threshold):
+        raise ValueError("Expected a finite threshold")
     model_name = name or path.stem
     model_version = version or actual[:12]
     settings = dict(name=model_name, threshold=threshold, version=model_version, is_demo=is_demo, checksum=actual)
-    health = dict(ready=True, model_name=model_name, model_version=model_version, recommended_threshold=threshold)
+    health = dict(ready=True, model_name=model_name, model_version=model_version, recommended_threshold=threshold,
+                  result_type=result_type, view=view)
     return RuntimeModel(session, health, settings, path)
 
 
@@ -129,7 +156,7 @@ async def lifespan(app):
             is_demo = Path(path).resolve() == DEMO_MODEL.resolve()
             threshold = float(os.getenv("MODEL_THRESHOLD") or (".10" if is_demo else "nan"))
             runtime = load_checkpoint(Path(path), name=os.getenv("MODEL_NAME"), version=os.getenv("MODEL_VERSION"),
-                                      threshold=threshold if math.isfinite(threshold) and threshold > 0 else None,
+                                      threshold=threshold if math.isfinite(threshold) else None,
                                       is_demo=is_demo)
         runtime = seed_demo(app.state.store, runtime)
     except Exception:
@@ -278,7 +305,7 @@ def deploy_model(data: Deployment, request: Request):
         candidate = load_checkpoint(path, threshold=data.threshold)
     except Exception as error:
         log.exception("Incompatible deployment checkpoint")
-        raise HTTPException(422, "Checkpoint must accept the station frame and return a finite score map.") from error
+        raise HTTPException(422, "Checkpoint must match the station's map or classification model format.") from error
     state = request.app.state
     with state.model_lock:
         return activate(state, candidate, actor, "model.deployed")
@@ -303,7 +330,7 @@ def rollback_model(request: Request):
 
 @app.post("/inspect")
 def inspect(request: Request, image: UploadFile = File(...),
-            threshold: float | None = Query(None, gt=0, allow_inf_nan=False),
+            threshold: float | None = Query(None, allow_inf_nan=False),
             batch_id: int | None = Query(None, gt=0), capture_id: UUID | None = None,
             source: Literal["upload", "replay", "camera", "video"] = "upload",
             video_time: float | None = Query(None, ge=0, allow_inf_nan=False),
@@ -334,8 +361,11 @@ def inspect(request: Request, image: UploadFile = File(...),
     runtime = state.model
     if runtime.session is None:
         raise HTTPException(503, runtime.health["message"])
-    if recipe and runtime.health["model_version"] != recipe["model_version"]:
+    if recipe and not model_matches(recipe, runtime.health):
         raise HTTPException(409, "The batch model version is unavailable.")
+    classification = runtime.health["result_type"] == "classification"
+    if not classification and threshold <= 0:
+        raise HTTPException(422, "Map thresholds must be positive.")
     data = image.file.read(MAX_UPLOAD + 1)
     if len(data) > MAX_UPLOAD:
         raise HTTPException(413, "Upload an image smaller than 10 MiB.")
@@ -349,29 +379,17 @@ def inspect(request: Request, image: UploadFile = File(...),
     prepared = frame[None, None].astype(np.float32) / 255
     try:
         start = time.perf_counter()
-        scores = score_map(runtime.session, prepared)
-        latency = (time.perf_counter() - start) * 1000
-        if recipe:
-            r = recipe["region"]
-            ys = slice(r["y"], r["y"] + r["height"])
-            xs = slice(r["x"], r["x"] + r["width"])
-            region_scores = scores[ys, xs]
-            mask = np.zeros((HEIGHT, WIDTH), dtype=np.uint8)
-            mask[ys, xs] = region_scores >= threshold
+        if classification:
+            score = classification_score(runtime.session, prepared)
+            latency = (time.perf_counter() - start) * 1000
+            result = dict(reject=score >= threshold, score=score, result_type="classification", view=runtime.health["view"])
         else:
-            region_scores = scores
-            mask = (scores >= threshold).astype(np.uint8)
-        pixels = int(mask.sum())
-        intensity = np.clip(scores.astype(np.float64) / threshold, 0, 2) * 127.5
-        if recipe:
-            roi_heat = np.zeros((HEIGHT, WIDTH), dtype=np.uint8)
-            roi_heat[ys, xs] = intensity[ys, xs]
-            intensity = roi_heat
-        result = dict(reject=pixels >= (recipe["minimum_area"] if recipe else 8), pixels=pixels, score=float(region_scores.max()),
-                    inference_ms=latency, mask_png=png(mask * 255), frame_png=png(frame),
-                    heatmap_png=png(intensity.astype(np.uint8)), width=WIDTH, height=HEIGHT,
-                    threshold=threshold, model_name=runtime.health["model_name"],
-                    model_version=runtime.health["model_version"])
+            scores = score_map(runtime.session, prepared)
+            latency = (time.perf_counter() - start) * 1000
+            result = map_result(scores, threshold, recipe)
+        result.update(inference_ms=latency, frame_png=png(frame), width=WIDTH, height=HEIGHT,
+                      threshold=threshold, model_name=runtime.health["model_name"],
+                      model_version=runtime.health["model_version"])
     except Exception:
         log.exception("Inspection failed")
         raise HTTPException(500, "Inspection failed. Check the service logs.")
@@ -391,6 +409,27 @@ def inspect(request: Request, image: UploadFile = File(...),
     return result
 
 
+def map_result(scores, threshold, recipe):
+    intensity = np.clip(scores.astype(np.float64) / threshold, 0, 2) * 127.5
+    if recipe:
+        region = recipe["region"]
+        ys = slice(region["y"], region["y"] + region["height"])
+        xs = slice(region["x"], region["x"] + region["width"])
+        region_scores = scores[ys, xs]
+        mask = np.zeros((HEIGHT, WIDTH), dtype=np.uint8)
+        mask[ys, xs] = region_scores >= threshold
+        region_heat = np.zeros((HEIGHT, WIDTH), dtype=np.uint8)
+        region_heat[ys, xs] = intensity[ys, xs]
+        intensity = region_heat
+    else:
+        region_scores = scores
+        mask = scores >= threshold
+    pixels = int(mask.sum())
+    return dict(reject=pixels >= (recipe["minimum_area"] if recipe else 8), pixels=pixels,
+                score=float(region_scores.max()), mask_png=png((mask * 255).astype(np.uint8)),
+                heatmap_png=png(intensity.astype(np.uint8)))
+
+
 @app.post("/api/batches/{batch_id}/recipe-preview")
 def recipe_preview(batch_id: int, recipe: Recipe, request: Request):
     require_role(request, "reviewer")
@@ -401,6 +440,8 @@ def recipe_preview(batch_id: int, recipe: Recipe, request: Request):
         batch = state.store.batch(conn, batch_id)
         if batch["recipe"]["product"] != recipe.product.strip():
             raise HTTPException(422, "Choose a batch for the same product as the draft recipe.")
+        if recipe.result_type == "classification" and batch["recipe"].get("view") != recipe.view:
+            raise HTTPException(422, "Choose a batch captured with the same screw view as the draft recipe.")
         rows = conn.execute("""
             SELECT i.id, i.reject, r.disposition, r.defect_label
             FROM inspections i
@@ -422,16 +463,26 @@ def recipe_preview(batch_id: int, recipe: Recipe, request: Request):
             unavailable += 1
             continue
         try:
-            scores = score_map(runtime.session, frame[None, None].astype(np.float32) / 255)[ys, xs]
+            prepared = frame[None, None].astype(np.float32) / 255
+            if recipe.result_type == "classification":
+                pixels = None
+                score = classification_score(runtime.session, prepared)
+                reject = score >= recipe.threshold
+            else:
+                scores = score_map(runtime.session, prepared)[ys, xs]
+                pixels = int(np.count_nonzero(scores >= recipe.threshold))
+                reject = pixels >= recipe.minimum_area
         except Exception:
             log.exception("Recipe preview inference failed")
             raise HTTPException(500, "Preview inference failed. Check the service logs.")
-        pixels = int(np.count_nonzero(scores >= recipe.threshold))
-        reject = pixels >= recipe.minimum_area
         if reject != bool(row["reject"]):
-            changes.append(dict(inspection_id=row["id"], original_reject=bool(row["reject"]),
-                                candidate_reject=reject, pixels=pixels,
-                                review_disposition=row["disposition"], review_defect=row["defect_label"]))
+            change = dict(inspection_id=row["id"], original_reject=bool(row["reject"]), candidate_reject=reject,
+                          review_disposition=row["disposition"], review_defect=row["defect_label"])
+            if recipe.result_type == "classification":
+                change["score"] = score
+            else:
+                change["pixels"] = pixels
+            changes.append(change)
     return dict(evaluated=min(len(rows), PREVIEW_LIMIT) - unavailable, unavailable=unavailable,
                 truncated=len(rows) > PREVIEW_LIMIT, changes=changes)
 
