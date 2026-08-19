@@ -1,0 +1,17 @@
+{
+  "source": "recorded",
+  "conditions": "",
+  "frozen_recipe": null,
+  "minimum_good_parts": null,
+  "minimum_defective_parts": null,
+  "limits": {
+    "missed_capture_rate": null,
+    "unreconciled_capture_rate": null,
+    "false_reject_rate": null,
+    "defects_without_rejection_rate": null
+  },
+  "timing": {
+    "minimum_coverage": null,
+    "max_p95_ms": null
+  }
+}
