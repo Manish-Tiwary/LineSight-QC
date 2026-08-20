@@ -41,10 +41,20 @@ def session(model):
     return ort.InferenceSession(model.SerializeToString(), options, providers=["CPUExecutionProvider"])
 
 
-def descriptor_models(backbone):
+def descriptor_models(backbone, compare_edges=False):
     baseline = [helper.make_node("AveragePool", ["image"], ["grid"], kernel_shape=[16, 16], strides=[16, 16]),
                 helper.make_node("Flatten", ["grid"], ["embedding"])]
     yield "pooled_intensity", make_model(baseline, [], "embedding", [1, HEIGHT // 16 * (WIDTH // 16)])
+    if compare_edges:
+        horizontal = np.array([[-1, 0, 1], [-2, 0, 2], [-1, 0, 1]], dtype=np.float32)
+        kernels = np.stack([horizontal, horizontal.T])[:, None]
+        edges = [helper.make_node("Conv", ["image", "edge_kernels"], ["gradient"]),
+                 helper.make_node("Abs", ["gradient"], ["magnitude"]),
+                 helper.make_node("AveragePool", ["magnitude"], ["edge_grid"], kernel_shape=[16, 16],
+                                  strides=[16, 16], ceil_mode=1),
+                 helper.make_node("Flatten", ["edge_grid"], ["embedding"])]
+        yield "pooled_sobel", make_model(edges, [numpy_helper.from_array(kernels, "edge_kernels")],
+                                        "embedding", [1, 2 * (HEIGHT // 16) * (WIDTH // 16)])
     if backbone is not None:
         features = feature_model(backbone)
         pool = helper.make_node("GlobalAveragePool", ["patch_grid"], ["feature_mean"])
@@ -118,21 +128,28 @@ def evaluate(reference, exported, root, rows, weights, bias, threshold):
             "onnx_inference_ms": {"p50": float(np.median(timings)), "p95": float(np.percentile(timings, 95))}}
 
 
-def train(manifest_path, output, backbone=None, validation_only=False):
+def train(manifest_path, output, backbone=None, validation_only=False, compare_edges=False, view=None):
+    if compare_edges and not validation_only:
+        raise ValueError("Use --validation-only with --compare-edges to preserve the official test baseline.")
     raw = manifest_path.read_bytes()
     manifest = json.loads(raw)
     root = manifest_path.resolve().parent
-    datasets = {(view, split): [] for view in VIEWS for split in SPLITS}
+    views = (view,) if view else VIEWS
+    datasets = {(name, split): [] for name in views for split in SPLITS}
     for sample in manifest["samples"]:
+        if sample["view"] not in views and sample["view"] in VIEWS:
+            continue
         if sample["label"] not in ("accept", "reject"):
             raise ValueError(f"Unknown classification label: {sample['label']}")
         datasets[sample["view"], sample["split"]].append(sample)
     for (view, split), rows in datasets.items():
+        if split == "test" and validation_only:
+            continue
         if {row["label"] for row in rows} != {"accept", "reject"}:
             raise ValueError(f"Expected both labels in the {view}/{split} split.")
 
     output.mkdir(parents=True)
-    report = {"source": manifest["doi"], "version": manifest["version"],
+    report = {"source": manifest.get("doi") or manifest["dataset"], "version": manifest["version"],
               "manifest_sha256": hashlib.sha256(raw).hexdigest(), "split_seed": manifest["seed"],
               "backbone_sha256": hashlib.sha256(backbone.read_bytes()).hexdigest() if backbone else None,
               "ridge": RIDGE, "model_version": "m2-classification-v1", "views": {},
@@ -141,9 +158,9 @@ def train(manifest_path, output, backbone=None, validation_only=False):
               "input": {"shape": [1, 1, HEIGHT, WIDTH], "color": "grayscale", "resize": "INTER_AREA",
                         "normalization": "divide by 255"},
               "threshold_rule": "Minimize validation balanced error, then missed defects."}
-    descriptors = [(name, graph, session(graph)) for name, graph in descriptor_models(backbone)]
+    descriptors = [(name, graph, session(graph)) for name, graph in descriptor_models(backbone, compare_edges)]
     selected = {}
-    for view in VIEWS:
+    for view in views:
         candidates = {}
         train_rows, validation_rows = (datasets[view, split] for split in SPLITS[:2])
         labels = np.array([row["label"] == "reject" for row in train_rows])
@@ -189,8 +206,10 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path, help="New local directory for classifiers and reports")
     parser.add_argument("--backbone", type=Path, help="Also evaluate pretrained SqueezeNet 1.1 features")
     parser.add_argument("--validation-only", action="store_true", help="Leave official test images unopened")
+    parser.add_argument("--compare-edges", action="store_true", help="Compare pooled Sobel features on development data")
+    parser.add_argument("--view", choices=VIEWS, help="Train only the selected view")
     args = parser.parse_args()
     try:
-        train(args.manifest, args.output, args.backbone, args.validation_only)
+        train(args.manifest, args.output, args.backbone, args.validation_only, args.compare_edges, args.view)
     except (OSError, KeyError, ValueError) as error:
         parser.exit(1, f"{error}\n")
