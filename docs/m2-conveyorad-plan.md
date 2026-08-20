@@ -196,3 +196,20 @@ This run reused the first evaluation's training and validation split and produce
 | Thread | 28 | 9 | 9.25% | 18.75% (SqueezeNet) |
 
 The head choice stays with pooled intensity. The thread Sobel candidate is worth testing on independently labeled screw-station images. Its validation threshold was `0.4442245960`, the largest score difference between training and exported runtimes was `4.48 × 10⁻⁷`, and there were zero decision disagreements. The validation comparison does not establish performance on new screws or resolve the previously observed thread test shift. The local report is `models/m2-edge-development/validation.json`.
+
+### Freeze classifiers for an independent station image holdout
+
+Create `frozen.json` beside the validation report after choosing the candidates and before collecting the holdout. The file records the freeze time, model hashes, selected views, thresholds, and development manifest hash. Keep it with the ONNX files and the original manifest used to train. The existing M2 development run freezes pooled intensity for the head and Sobel for the thread.
+
+```sh
+python -m tools.evaluate_m2_holdout freeze models/m2-edge-development/validation.json data/m2-screw/manifest.json
+```
+
+Set up a separate ledger under `data/m2-station-holdout/` using the capture template. Record independently labeled screws using the `test` split and one image per physical screw per evaluated view. Include good and defective screws for each view. Keep the same physical ID across paired views and use unique IDs across development and holdout capture sessions. Save the collection evidence with the ledger so QC can verify when and where the parts were captured.
+
+```sh
+python -m tools.prepare_m2_station data/m2-station-holdout/captures.csv
+python -m tools.evaluate_m2_holdout evaluate models/m2-edge-development/frozen.json data/m2-screw/manifest.json data/m2-station-holdout/manifest.json --output data/m2-station-holdout/scorecard.json
+```
+
+The evaluator checks the frozen model and development hashes before scoring. It rejects reused part IDs, byte-identical development images, non-test rows, and repeated images for a screw view. Physical independence still depends on accurate IDs and collection records. The report preserves per-part scores and decisions, per-view confusion counts, inference latency, and any frozen views missing from the holdout. This image evaluation is separate from the camera pilot, which measures capture reliability and snapshot-to-result latency.
