@@ -166,3 +166,33 @@ The head candidate missed nearly one in eight defects. The thread candidate reje
 Keep this official result as the baseline. Use development data to investigate the thread shift and independently held-out data to assess any changes. The supervised pilot still requires agreed acceptance targets and independently labeled footage from the intended screw station.
 
 The local run artifacts are `data/m2-screw/manifest.json` and `models/m2-official-v1/`, which contains the ONNX candidates, `validation.json`, `report.json`, `station-parity.json`, and `thread-shift-diagnostics.json`.
+
+### Collect screw-station development images
+
+Copy the [capture ledger template](m2-development-capture.template.csv) into a local data directory. Start with thread views from the intended camera and belt. Capture independently judged good screws and representative thread defects across the lots, orientations, speeds, and lighting expected at the station. Keep the view framing and camera settings traceable with a capture session ID. Record the manual `accept` or `reject` verdict and defect description before reviewing model results.
+
+Use one row per image and one stable `physical_part_id` per screw. Repeat captures and paired views share the same physical ID and split. Assign development captures to `train` or `validation`. Reserve `test` for new physical screws collected independently after models and recipes are frozen. Keep these images, labels, and any footage references with the local pilot data. The ledger is for development evidence. The station's manual QC comparison still uses its separate per-batch CSV.
+
+Put image paths relative to the ledger directory. The importer checks image decoding, conflicting verdicts, exact-file reuse across different part identities, and physical screw overlap across splits. Train the thread view on its own when the station setup covers that view. Supply both verdicts in each development split.
+
+```sh
+python -m tools.prepare_m2_station data/m2-station/captures.csv
+python -m tools.train_m2 data/m2-station/manifest.json models/m2-station-thread-development --view thread --validation-only --compare-edges
+```
+
+### Compare pooled edge features on M2 development images
+
+The optional Sobel candidate pools horizontal and vertical edge magnitudes into 16 × 16 pixel cells and fits the same class-balanced ridge classifier. Zero-sum derivative kernels reduce sensitivity to a uniform brightness offset before clipping. The candidate keeps local edge information and exports the existing scalar station contract.
+
+```sh
+python -m tools.train_m2 data/m2-screw/manifest.json models/m2-edge-development --backbone models/squeezenet1.1-7.onnx --compare-edges --validation-only
+```
+
+This run reused the first evaluation's training and validation split and produced no official test report. Each row below has 200 good and 200 defective validation images.
+
+| View | Sobel missed defects | Sobel false rejects | Sobel balanced error | Best prior balanced error |
+|---|---:|---:|---:|---:|
+| Head | 43 | 2 | 11.25% | 5.00% (pooled intensity) |
+| Thread | 28 | 9 | 9.25% | 18.75% (SqueezeNet) |
+
+The head choice stays with pooled intensity. The thread Sobel candidate is worth testing on independently labeled screw-station images. Its validation threshold was `0.4442245960`, the largest score difference between training and exported runtimes was `4.48 × 10⁻⁷`, and there were zero decision disagreements. The validation comparison does not establish performance on new screws or resolve the previously observed thread test shift. The local report is `models/m2-edge-development/validation.json`.
