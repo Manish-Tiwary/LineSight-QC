@@ -108,33 +108,34 @@ def evaluate(lock_path, development_path, holdout_path, output):
               "onnxruntime": ort.__version__, "provider": "CPUExecutionProvider", "threads": 2,
               "views_without_holdout": sorted(selections.keys() - groups.keys()), "views": {}}
     for view, rows in sorted(groups.items()):
-        selected = selections[view]
-        threshold = selected["threshold"]
-        model, model_hash = read_model(lock_path.parent, selected["file"], view, selected["candidate"], threshold)
-        if model_hash != selected["sha256"]:
-            raise ValueError(f"The {view} model changed after the freeze.")
-        runtime = session(model)
-        inputs, outputs = runtime.get_inputs(), runtime.get_outputs()
-        if (len(inputs) != 1 or inputs[0].shape != [1, 1, HEIGHT, WIDTH] or inputs[0].type != "tensor(float)"
-                or len(outputs) != 1 or outputs[0].shape != [1, 1] or outputs[0].type != "tensor(float)"):
-            raise ValueError(f"The {view} model does not meet the station tensor contract.")
-        scores, timings = [], []
-        for row in rows:
-            image = load_image(root, row)
-            start = perf_counter()
-            score = float(runtime.run(None, {inputs[0].name: image})[0].item())
-            timings.append((perf_counter() - start) * 1000)
-            if not math.isfinite(score):
-                raise ValueError(f"Non-finite score for {row['image']}.")
-            scores.append(score)
-        labels = np.array([row["label"] == "reject" for row in rows])
-        report["views"][view] = {**selected, **metrics(np.array(scores), labels, threshold, rows),
-                                 "observations": [{"part_id": row["part_id"], "image": row["image"],
-                                                   "label": row["label"], "score": score, "reject": score >= threshold}
-                                                  for row, score in zip(rows, scores)],
-                                 "onnx_inference_ms": {"p50": float(np.median(timings)),
-                                                       "p95": float(np.percentile(timings, 95))}}
+        report["views"][view] = score_view(lock_path.parent, selections[view], view, root, rows)
     write_record(output, report)
+
+
+def score_view(model_folder, selected, view, root, rows):
+    threshold = selected["threshold"]
+    model, model_hash = read_model(model_folder, selected["file"], view, selected["candidate"], threshold)
+    if model_hash != selected["sha256"]:
+        raise ValueError(f"The {view} model changed after the freeze.")
+    runtime = session(model)
+    inputs, outputs = runtime.get_inputs(), runtime.get_outputs()
+    if (len(inputs) != 1 or inputs[0].shape != [1, 1, HEIGHT, WIDTH] or inputs[0].type != "tensor(float)"
+            or len(outputs) != 1 or outputs[0].shape != [1, 1] or outputs[0].type != "tensor(float)"):
+        raise ValueError(f"The {view} model does not meet the station tensor contract.")
+    scores, timings = [], []
+    for row in rows:
+        image = load_image(root, row)
+        start = perf_counter()
+        score = float(runtime.run(None, {inputs[0].name: image})[0].item())
+        timings.append((perf_counter() - start) * 1000)
+        if not math.isfinite(score):
+            raise ValueError(f"Non-finite score for {row['image']}.")
+        scores.append(score)
+    labels = np.array([row["label"] == "reject" for row in rows])
+    observations = [{**{key: row[key] for key in ("part_id", "category", "image", "label") if key in row},
+                     "score": score, "reject": score >= threshold} for row, score in zip(rows, scores)]
+    return {**selected, **metrics(np.array(scores), labels, threshold, rows), "observations": observations,
+            "onnx_inference_ms": {"p50": float(np.median(timings)), "p95": float(np.percentile(timings, 95))}}
 
 
 def main():
