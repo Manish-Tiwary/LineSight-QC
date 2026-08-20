@@ -213,3 +213,19 @@ python -m tools.evaluate_m2_holdout evaluate models/m2-edge-development/frozen.j
 ```
 
 The evaluator checks the frozen model and development hashes before scoring. It rejects reused part IDs, byte-identical development images, non-test rows, and repeated images for a screw view. Physical independence still depends on accurate IDs and collection records. The report preserves per-part scores and decisions, per-view confusion counts, inference latency, and any frozen views missing from the holdout. This image evaluation is separate from the camera pilot, which measures capture reliability and snapshot-to-result latency.
+
+### MVTec AD cross-dataset thread benchmark
+
+The supplied `data/mvtec_anomaly_detection/screw` test split matched all 160 test images in the earlier `data/mvtec/screw` copy by relative path and SHA-256. The thread check used 41 good screws, 23 `thread_side` defects, and 23 `thread_top` defects. It excluded the `scratch_head`, `scratch_neck`, and `manipulated_front` categories so their labels would not be interpreted as thread defects. The M2 classifier scored whole MVTec screw images using the same grayscale resize and frozen threshold as the station.
+
+```sh
+python -m tools.benchmark_m2_mvtec models/m2-edge-development/frozen.json data/m2-screw/manifest.json data/mvtec_anomaly_detection/screw --previous data/mvtec/screw --output models/m2-edge-development/mvtec-thread-benchmark.json
+```
+
+| MVTec test group | Rejected | Accepted |
+|---|---:|---:|
+| Good | 39 | 2 |
+| Thread side | 22 | 1 |
+| Thread top | 23 | 0 |
+
+At the frozen `0.4442245960` threshold, the model missed 1/46 thread defects (2.17%) and falsely rejected 39/41 good screws (95.12%). The model therefore transfers poorly at this operating point. The run is a non-commercial cross-dataset benchmark with whole-screw framing, separate from the independent station holdout. It provides no new evidence about camera capture timing or performance on the intended belt. Keep the threshold frozen and record the local report separately from the official M2 results.
