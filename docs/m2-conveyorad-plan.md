@@ -77,7 +77,7 @@ Pass the FFmpeg executable as the third argument to the Node command if it is ou
 
 All four selected camera views produced replay packages. With the existing tracker and zone, the offline benchmark found one usable capture in both the nominal development clip and the nominal holdout. The closed-shutter and increased-speed holdouts each produced a passage without a usable frame. There were zero duplicate or unexpected captures across the four views. The report is saved locally at `data/conveyorad/m2-tracker-report.json`. Keep these results as the first holdout result. Use separate development clips to investigate the two failures and reserve fresh passages for any subsequent holdout.
 
-The M2 official archive downloads returned HTTP 403. The importer was checked against a generated fixture, including deterministic validation and rejection of duplicate files spanning official splits. Verification of the 5,536 official images and classifier training are pending access to the archives.
+The initial M2 archive downloads returned HTTP 403. Before the archives became available, the importer was checked against generated images for deterministic validation and rejection of duplicates spanning official splits. See the official evaluation below for the completed dataset run.
 
 ### Train the head and thread classifiers
 
@@ -89,7 +89,7 @@ python -m tools.train_m2 data/m2-screw/manifest.json models/m2-v1 --backbone mod
 
 Both candidates fit a class-balanced ridge classifier per view. The baseline uses pooled grayscale intensity. The pretrained candidate uses pooled features from the second SqueezeNet Fire module. Omit `--backbone` for a baseline-only run. Each ONNX artifact takes one `1 × 1 × 160 × 256` grayscale tensor scaled to `[0, 1]` and returns one scalar score. The classifier rejects at or above its saved threshold.
 
-The command writes `validation.json` with the validation tradeoff and candidate selection for each view before evaluating either selected model on test images. Use `--validation-only` during development. The full `report.json` adds per-view test confusion counts, representative errors, CPU inference latency, and the largest ONNX score difference. The run checks score agreement and threshold decisions against the reference calculation. Both candidates passed a generated-image check, including verification that validation-only mode leaves test images unopened. Official M2 performance remains pending archive access.
+The command writes `validation.json` with the validation tradeoff and candidate selection for each view before evaluating either selected model on test images. Use `--validation-only` during development. The full `report.json` adds per-view test confusion counts, representative errors, CPU inference latency, and the largest ONNX score difference. The run checks score agreement and threshold decisions against the reference calculation. Both candidates passed a generated-image check, including verification that validation-only mode leaves test images unopened.
 
 ### Verify capture and deduplication in the browser
 
@@ -130,7 +130,7 @@ After evaluating the official images, copy the selected `head` or `thread` ONNX 
 
 In **Recipes**, save a recipe for the deployed classifier and the intended screw view. The capture zone controls passage tracking in video replay. The classifier scores the entire prepared grayscale frame, so align the camera or supply the intended view image before scoring. Upload a sample from **Station**, then verify the score, threshold, decision, and screw view in the saved inspection. Classification stores the original image and prepared frame. The review UI shows only that frame for these results. The preview can compare draft thresholds against saved images from the same screw view.
 
-Generated-image classifiers from the training tool were loaded in a disposable station. Edge published a recipe and saved one accept and one reject. The station regression test checks signed thresholds, view matching, idempotent capture, preview, backup and restore, and rollback to a map model. Edge also replayed the three wider-zone ConveyorAD development clips with the existing map model and verified one saved inspection per clip across same-batch repeats. These checks cover the software path. Official model selection and the supervised screw-conveyor pilot remain pending the official images and independently labeled station footage.
+Generated-image classifiers from the training tool were loaded in a disposable station. Edge published a recipe and saved one accept and one reject. The station regression test checks signed thresholds, view matching, idempotent capture, preview, backup and restore, and rollback to a map model. Edge also replayed the three wider-zone ConveyorAD development clips with the existing map model and verified one saved inspection per clip across same-batch repeats. The official evaluation below includes a separate station score check on real M2 images.
 
 ### Prepare the supervised camera pilot
 
@@ -144,3 +144,25 @@ python -m tools.camera_pilot_report data/m2-pilot/protocol.json data/m2-pilot/ba
 ```
 
 This procedure covers one head or thread view. A station that needs both views requires paired captures and validation of the combined decision on the same physical screw before using that decision in the pilot.
+
+### First official M2 evaluation
+
+On December 19, 2026, both supplied RAR archives matched the version 1 publisher checksums. All 5,536 extracted images decoded, all eight source folders matched the published counts, and there were zero exact file duplicates. The split used seed 42 and reserved 200 good and 200 defective training images per view for validation. Head images were 640 × 640 and thread images were 1024 × 1280 across the official splits. Filenames repeat across source folders, so the run does not establish physical screw identity or paired views.
+
+| View | Pooled intensity validation balanced error | SqueezeNet validation balanced error | Selected candidate | Frozen threshold |
+|---|---:|---:|---|---:|
+| Head | 5.00% | 32.75% | Pooled intensity | 0.3814897537 |
+| Thread | 20.25% | 18.75% | SqueezeNet | 0.5344123542 |
+
+| View | Correct accepts | False rejects | Correct rejects | Missed defects | ONNX CPU p95 |
+|---|---:|---:|---:|---:|---:|
+| Head | 253/257 | 4/257 (1.56%) | 245/279 | 34/279 (12.19%) | 0.061 ms |
+| Thread | 1/500 | 499/500 (99.8%) | 500/500 | 0/500 (0.0%) | 1.785 ms |
+
+The evaluator tested the selected models only, using the thresholds set on validation. The maximum ONNX score differences were `8.35 × 10⁻⁷` for head and `1.20 × 10⁻⁷` for thread. There were zero threshold decision disagreements. The station also matched the exported evaluation on 12 official test images per view, including representative errors. Latencies measure ONNX inference on the local Windows AMD64 CPU using ONNX Runtime 1.21.1 with two threads. They exclude image preparation and station turnaround.
+
+The head candidate missed nearly one in eight defects. The thread candidate rejected nearly every good screw. In a post-test diagnostic of 40 randomly sampled images per thread class and split, the median good-screw score rose from `0.4623` in validation to `0.5629` in test, above the frozen `0.5344` threshold. The median defect score in the test sample was `0.5581`. Median normalized brightness was also lower in both test classes. The sample shows a score shift and class overlap, while its cause remains unverified.
+
+Keep this official result as the baseline. Use development data to investigate the thread shift and independently held-out data to assess any changes. The supervised pilot still requires agreed acceptance targets and independently labeled footage from the intended screw station.
+
+The local run artifacts are `data/m2-screw/manifest.json` and `models/m2-official-v1/`, which contains the ONNX candidates, `validation.json`, `report.json`, `station-parity.json`, and `thread-shift-diagnostics.json`.
